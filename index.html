@@ -368,7 +368,7 @@ function openSheet(id, draft){
   if(!sheetIsNew){
     var d = document.createElement('button'); d.id = 'rdel'; d.textContent = 'Delete this expense';
     d.style.background = 'rgba(0,0,0,.25)';
-    d.addEventListener('click', function(){ closeSheet(); del(sheetItem.id); });
+    d.addEventListener('click', function(){ var did = sheetItem.id; closeSheet(); del(did); });
     document.getElementById('card').appendChild(d);
   }
   document.getElementById('sheet').classList.add('on');
