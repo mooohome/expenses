@@ -398,7 +398,7 @@ function parseStatement(text){
     s = s.replace(/pending\s*$/i,'');
     s = s.replace(/[^A-Za-z0-9 '&.\-#@]/g,' ').replace(/\s+/g,' ').trim();
     var toks = s.split(' ');
-    function goodLead(t){ return t.length >= 3 || /^[A-Z0-9&]{2}$/.test(t) || /^[A-Z]$/.test(t); }
+    function goodLead(t){ return t.length >= 3 || /^[A-Z0-9&]{2}$/.test(t) || t === 'A'; }
     while(toks.length > 1 && !goodLead(toks[0])) toks.shift();
     var hasCaps = toks.some(function(t){ return /^[A-Z0-9&.\'\-#@]{3,}$/.test(t); });
     while(toks.length > 1 && /[a-z]/.test(toks[toks.length-1]) && hasCaps) toks.pop();
@@ -450,8 +450,14 @@ function parseStatement(text){
       var v2 = parseFloat(amBoth[3].replace(/,/g,''));
       if(amBoth[2]) v2 = -v2;
       var nm = amBoth[1];
-      if(/refund|credit|reversal|return/i.test(nm) && v2 > 0) v2 = -v2;
-      addRow(nm, v2);
+      var extra = '';
+      for(var k=i+1;k<lines.length && k<=i+2;k++){
+        if(/pending\s*$/i.test(lines[k]) && isNameLine(lines[k])){ extra = lines[k]; i = k; break; }
+        if(isNameLine(lines[k]) || lines[k].match(amtOnlyRe) || lines[k].match(amtTailRe) || dateHdr(lines[k])) break;
+      }
+      var full = extra ? nm + ' ' + extra : nm;
+      if(/refund|credit|reversal|return/i.test(full) && v2 > 0) v2 = -v2;
+      addRow(full, v2);
       names = [];
       continue;
     }
