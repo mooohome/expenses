@@ -347,21 +347,23 @@ function dateFromText(text){
 function parseReceipt(text){
   var lines = text.split('\n').map(function(l){ return l.trim(); }).filter(Boolean);
   var amount = 0, i, m;
-  var totalRe = /(total|amount due|balance due|grand total|sale)[^\d]*(\d{1,4}[.,]\d{2})/i;
+  var totalRe = /(total|amount due|balance due|grand total|sale)[^\d]*(\d{1,4}[.,]\d{2})\s*(-|\u2212)?/i;
+  var totalNeg = false;
   for(i=0;i<lines.length;i++){
     m = lines[i].match(totalRe);
-    if(m){ var v = parseFloat(m[2].replace(',','.')); if(v > amount) amount = v; }
+    if(m){ var v = parseFloat(m[2].replace(',','.')); if(v > amount){ amount = v; totalNeg = !!m[3]; } }
   }
   if(!amount){
-    var all = text.match(/\d{1,4}[.,]\d{2}/g) || [];
-    all.forEach(function(a){ var v = parseFloat(a.replace(',','.')); if(v > amount && v < 10000) amount = v; });
+    var all = text.match(/\d{1,4}[.,]\d{2}\s*-|\d{1,4}[.,]\d{2}/g) || [];
+    all.forEach(function(a){ var neg = /-\s*$/.test(a); var v = parseFloat(a.replace(',','.')); if(v > amount && v < 10000){ amount = v; totalNeg = neg; } });
   }
   var name = '';
   for(i=0;i<Math.min(lines.length,5);i++){
     if(/[a-zA-Z]{3,}/.test(lines[i]) && !/receipt|invoice|order|tel|phone|www\.|http/i.test(lines[i])){ name = lines[i]; break; }
   }
-  var refund = /refund|returned?|reversal|credit/i.test(text) && !/no refunds?|all sales final|refund policy/i.test(text);
-  if(refund) amount = -amount;
+  var trailingMinus = (text.match(/\d{1,4}[.,]\d{2}\s*(-|\u2212)/g) || []).length;
+  var refund = totalNeg || trailingMinus >= 2 || (/refund|returned?|reversal|credit/i.test(text) && !/no refunds?|all sales final|refund policy/i.test(text));
+  if(refund && amount > 0) amount = -amount;
   return {amount: amount, date: dateFromText(text), name: name.slice(0,60), cat: catFromText(text.toLowerCase())};
 }
 function parseSMS(text){
@@ -384,7 +386,7 @@ function parseStatement(text){
   var lines = text.split('\n').map(function(l){ return l.trim(); }).filter(Boolean);
   var rows = [], curDate = '', names = [], sawDate = false;
   var junk = /^(pending|home|membership|offers?|account|menu|search|back|close|more|next|previous|transactions?|statement|activity|balance|due|min|payment|pay|view|all|filter|sort|edit|done|cancel|save)[^a-z]{0,4}$/i;
-  var junkish = /unlock|premium|cash back|everyday|blue cash|card ending|member since|statement period|download/i;
+  var junkish = /unlock|premium|cash back|everyday|blue cash|card ending|member since|statement period|download|eligible for a custom pay plan|home membership offers/i;
   var AMT = '(\\d{1,3}(?:,\\d{3})*\\.\\d{2})';
   function dateHdr(l){
     var m = l.match(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:[,\s]+(\d{4}))?$/i);
@@ -411,14 +413,65 @@ function parseStatement(text){
     var c = cleanName(l);
     return /[a-zA-Z]{3,}/.test(c) && !/\$/.test(l) && !(new RegExp(AMT)).test(l);
   }
+  function isCardPayment(nm){ return /payment\s+(from|received|thank)|online payment|autopay|direct debit/i.test(nm); }
   function addRow(name, v){
     name = cleanName(name);
     if(v === 0 || Math.abs(v) >= 10000 || !/[a-zA-Z]{3,}/.test(name)) return;
+    if(isCardPayment(name)) return;
     var dup = rows.some(function(r){ return r.note === name && Math.abs(r.amount - v) < 0.001; });
     if(!dup) rows.push({note: name, amount: Math.round(v*100)/100, date: curDate || todayKey(), cat: catFromText(name.toLowerCase())});
   }
   var amtOnlyRe = new RegExp('^(-|\\u2212)?\\s*\\$\\s*' + AMT + '\\s*[^0-9]{0,4}$');
   var amtTailRe = new RegExp('^(.*?)\\s*(-|\\u2212)?\\s*\\$\\s*' + AMT + '\\s*[^0-9]{0,4}$');
+  var LBL = '(?:pending|today|yesterday|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?(?:[,\\s]+\\d{4})?)';
+  var labelAmtRe = new RegExp('^' + LBL + '\\s+(-|\\u2212)?\\s*\\$\\s*' + AMT + '\\s*[^0-9]{0,4}$', 'i');
+  var labelOnlyRe = new RegExp('^' + LBL + '\\s*$', 'i');
+  var firstAmtRe = new RegExp('(-|\\u2212)?\\s*\\$\\s*' + AMT);
+  var nLbl = lines.filter(function(l){ return labelAmtRe.test(l); }).length;
+  if(nLbl >= 2){
+    var out = [], cur = null;
+    function lblDate(l){
+      var t = l.replace(/\s+(-|\u2212)?\s*\$.*$/, '');
+      if(/^pending/i.test(t)) return todayKey();
+      if(/^today$/i.test(t)) return todayKey();
+      if(/^yesterday$/i.test(t)){ var yd = new Date(); yd.setDate(yd.getDate()-1); return yd.getFullYear()+'-'+String(yd.getMonth()+1).padStart(2,'0')+'-'+String(yd.getDate()).padStart(2,'0'); }
+      return dateHdr(t) || todayKey();
+    }
+    function flush(){
+      if(!cur) return;
+      var nm = cleanName(cur.name);
+      if(nm && cur.amount !== null && cur.amount !== 0 && Math.abs(cur.amount) < 10000 && /[a-zA-Z]{3,}/.test(nm) && !isCardPayment(nm)){
+        if(/refund|credit|reversal|return/i.test(nm) && cur.amount > 0) cur.amount = -cur.amount;
+        var dup = out.some(function(r){ return r.note === nm && Math.abs(r.amount - cur.amount) < 0.001; });
+        if(!dup) out.push({note: nm, amount: Math.round(cur.amount*100)/100, date: cur.date, cat: catFromText(nm.toLowerCase())});
+      }
+      cur = null;
+    }
+    for(var bi=0;bi<lines.length;bi++){
+      var bl = lines[bi];
+      if(junkish.test(bl)) continue;
+      var la = bl.match(labelAmtRe);
+      if(la){ flush(); var lv = parseFloat(la[2].replace(/,/g,'')); if(la[1]) lv = -lv; cur = {date: lblDate(bl), amount: lv, name: ''}; continue; }
+      if(labelOnlyRe.test(bl) && /^(pending|today|yesterday)/i.test(bl)){ flush(); cur = {date: lblDate(bl), amount: null, name: ''}; continue; }
+      if(junk.test(bl)) continue;
+      var bam = bl.match(amtOnlyRe);
+      if(bam){
+        if(cur && cur.amount === null){ var bv = parseFloat(bam[2].replace(/,/g,'')); if(bam[1]) bv = -bv; cur.amount = bv; }
+        continue;
+      }
+      var fa = bl.search(firstAmtRe);
+      var mnm = fa >= 0 ? bl.slice(0, fa) : bl;
+      if(cur){
+        if(cur.amount === null && fa >= 0){
+          var fm = bl.slice(fa).match(new RegExp('^(-|\\u2212)?\\s*\\$\\s*' + AMT));
+          if(fm){ var fv = parseFloat(fm[2].replace(/,/g,'')); if(fm[1]) fv = -fv; cur.amount = fv; }
+        }
+        cur.name = cur.name ? cur.name + ' ' + mnm : mnm;
+      }
+    }
+    flush();
+    if(out.length >= 2) return out;
+  }
   for(var i=0;i<lines.length;i++){
     var l = lines[i];
     var dh = dateHdr(l);
@@ -433,13 +486,15 @@ function parseStatement(text){
       var v1 = parseFloat(amOnly[2].replace(/,/g,''));
       if(amOnly[1]) v1 = -v1;
       var name = '', consume = 0;
-      for(var j=i+1;j<lines.length && j<=i+3;j++){
-        if(dateHdr(lines[j])) break;
-        if(junk.test(lines[j]) || junkish.test(lines[j])) break;
-        if(lines[j].match(amtOnlyRe) || lines[j].match(amtTailRe)) break;
-        if(isNameLine(lines[j])){ name = lines[j]; consume = j-i; break; }
+      if(names.length) name = names.slice(-2).join(' ');
+      if(!name){
+        for(var j=i+1;j<lines.length && j<=i+3;j++){
+          if(dateHdr(lines[j])) break;
+          if(junk.test(lines[j]) || junkish.test(lines[j])) break;
+          if(lines[j].match(amtOnlyRe) || lines[j].match(amtTailRe)) break;
+          if(isNameLine(lines[j])){ name = lines[j]; consume = j-i; break; }
+        }
       }
-      if(!name && names.length) name = names.slice(-2).join(' ');
       if(/refund|credit|reversal|return/i.test(name) && v1 > 0) v1 = -v1;
       if(name) addRow(name, v1);
       names = [];
