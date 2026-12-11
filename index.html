@@ -18,6 +18,7 @@ button:active{background:rgba(255,255,255,.3)}
 #total .cap{font-size:14px;color:#c6f6d5}
 #snap{margin:0 14px;padding:14px;background:#fff;color:#276749;border:0;font-weight:800;font-size:19px;border-radius:16px}
 #snap small{display:block;font-weight:500;font-size:12px;color:#4a7c5f}
+.second{margin:8px 14px 0;padding:11px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);border-radius:14px;font-size:15px;font-weight:600}
 #manual{margin:8px auto 0;background:none;border:0;color:#c6f6d5;font-size:13px;text-decoration:underline;padding:6px}
 #addform{margin:8px 14px 0;padding:12px;background:rgba(0,0,0,.18);border-radius:16px;display:none;flex-direction:column;gap:10px}
 #addform.on{display:flex}
@@ -64,6 +65,8 @@ button:active{background:rgba(255,255,255,.3)}
   <div id="total"><div class="amt">$0.00</div><div class="cap"></div></div>
   <button id="snap">📷 Snap receipt<small>photo only - it reads the total, date and store itself</small></button>
   <input id="cam" type="file" accept="image/*" capture="environment" style="display:none">
+  <button id="galbtn" class="second">🖼 Upload photo / bank SMS<small style="display:block;font-weight:400;font-size:12px;color:#c6f6d5">a receipt from your photos, or a screenshot of a card debit message</small></button>
+  <input id="galfile" type="file" accept="image/*" style="display:none">
   <div id="working"></div>
   <button id="manual">Add manually instead</button>
   <div id="addform">
@@ -273,6 +276,36 @@ function compressPhoto(file){
     img.src = URL.createObjectURL(file);
   });
 }
+function catFromText(low){
+  var RULES = [
+    ['Groceries', /grocery|market|supermarket|whole foods|trader joe|aldi|costco|walmart|target|lidl|kroger|safeway|halal/],
+    ['Transport', /uber|lyft|taxi|cab|mta|metro|amtrak|gas|shell|exxon|chevron|parking|toll/],
+    ['Health', /pharmacy|cvs|walgreens|rite aid|clinic|dental|doctor|hospital/],
+    ['Bills', /electric|con ?ed|verizon|at&t|tmobile|t-mobile|internet|utility|rent|insurance|netflix|spotify|subscription/],
+    ['Home', /home depot|ikea|hardware|furniture|lowe'?s|bed bath/],
+    ['Fun', /cinema|movie|theatre|theater|bowling|game|ticket|museum|bar|pub/],
+    ['Food', /restaurant|cafe|coffee|pizza|burger|grill|kitchen|bakery|deli|diner|taco|sushi|shawarma|falafel|chicken|donut|bagel|mcdonald|starbucks|dunkin|subway|chipotle|kfc|eatery|food/]
+  ];
+  for(var i=0;i<RULES.length;i++){ if(RULES[i][1].test(low)) return RULES[i][0]; }
+  return 'Other';
+}
+function dateFromText(text){
+  var md = text.match(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})\b/);
+  if(md){
+    var y = md[3].length === 2 ? '20'+md[3] : md[3];
+    var mo = parseInt(md[1],10), da = parseInt(md[2],10);
+    if(mo > 12){ var t = mo; mo = da; da = t; }
+    if(mo >= 1 && mo <= 12 && da >= 1 && da <= 31)
+      return y+'-'+String(mo).padStart(2,'0')+'-'+String(da).padStart(2,'0');
+  }
+  var mon = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  var w = text.toLowerCase().match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?[,]?\s+(\d{2,4})\b/);
+  if(w){
+    var yy = w[3].length === 2 ? '20'+w[3] : w[3];
+    return yy+'-'+String(mon.indexOf(w[1])+1).padStart(2,'0')+'-'+String(parseInt(w[2],10)).padStart(2,'0');
+  }
+  return '';
+}
 function parseReceipt(text){
   var lines = text.split('\n').map(function(l){ return l.trim(); }).filter(Boolean);
   var amount = 0, i, m;
@@ -285,40 +318,24 @@ function parseReceipt(text){
     var all = text.match(/\d{1,4}[.,]\d{2}/g) || [];
     all.forEach(function(a){ var v = parseFloat(a.replace(',','.')); if(v > amount && v < 10000) amount = v; });
   }
-  var date = '';
-  var md = text.match(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})\b/);
-  if(md){
-    var y = md[3].length === 2 ? '20'+md[3] : md[3];
-    var mo = parseInt(md[1],10), da = parseInt(md[2],10);
-    if(mo > 12){ var t = mo; mo = da; da = t; }
-    if(mo >= 1 && mo <= 12 && da >= 1 && da <= 31)
-      date = y+'-'+String(mo).padStart(2,'0')+'-'+String(da).padStart(2,'0');
-  }
-  if(!date){
-    var mon = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
-    var w = text.toLowerCase().match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?[,]?\s+(\d{2,4})\b/);
-    if(w){
-      var yy = w[3].length === 2 ? '20'+w[3] : w[3];
-      date = yy+'-'+String(mon.indexOf(w[1])+1).padStart(2,'0')+'-'+String(parseInt(w[2],10)).padStart(2,'0');
-    }
-  }
   var name = '';
   for(i=0;i<Math.min(lines.length,5);i++){
     if(/[a-zA-Z]{3,}/.test(lines[i]) && !/receipt|invoice|order|tel|phone|www\.|http/i.test(lines[i])){ name = lines[i]; break; }
   }
-  var low = text.toLowerCase();
-  var cat = 'Other';
-  var RULES = [
-    ['Groceries', /grocery|market|supermarket|whole foods|trader joe|aldi|costco|walmart|target|lidl|kroger|safeway|halal/],
-    ['Transport', /uber|lyft|taxi|cab|mta|metro|amtrak|gas|shell|exxon|chevron|parking|toll/],
-    ['Health', /pharmacy|cvs|walgreens|rite aid|clinic|dental|doctor|hospital/],
-    ['Bills', /electric|con ?ed|verizon|at&t|tmobile|t-mobile|internet|utility|rent|insurance|netflix|spotify|subscription/],
-    ['Home', /home depot|ikea|hardware|furniture|lowe'?s|bed bath/],
-    ['Fun', /cinema|movie|theatre|theater|bowling|game|ticket|museum|bar|pub/],
-    ['Food', /restaurant|cafe|coffee|pizza|burger|grill|kitchen|bakery|deli|diner|taco|sushi|shawarma|falafel|chicken|donut|bagel|mcdonald|starbucks|dunkin|subway|chipotle|kfc|eatery|food/]
-  ];
-  for(i=0;i<RULES.length;i++){ if(RULES[i][1].test(low)){ cat = RULES[i][0]; break; } }
-  return {amount: amount, date: date, name: name.slice(0,60), cat: cat};
+  return {amount: amount, date: dateFromText(text), name: name.slice(0,60), cat: catFromText(text.toLowerCase())};
+}
+function parseSMS(text){
+  var amount = 0, m;
+  m = text.match(/(?:debit(?:ed)?|purchase|spent|charged|paid|withdrawal|payment|txn|transaction)[^0-9]{0,40}?(?:USD|EGP|EUR|SAR|GBP|AED|\$)?\s*(\d{1,5}(?:[.,]\d{1,2})?)/i);
+  if(m) amount = parseFloat(m[1].replace(',','.'));
+  if(!amount){
+    m = text.match(/(?:USD|EGP|EUR|SAR|GBP|AED)\s*(\d{1,5}(?:[.,]\d{1,2})?)/i) || text.match(/\$\s*(\d{1,5}(?:[.,]\d{1,2})?)/);
+    if(m) amount = parseFloat(m[1].replace(',','.'));
+  }
+  var name = '';
+  m = text.match(/\bat\s+([A-Za-z0-9* '&.\-]{3,40})/);
+  if(m) name = m[1].trim().replace(/\s+(on|for)\b.*$/i,'');
+  return {amount: amount, date: dateFromText(text), name: name.slice(0,60), cat: catFromText(text.toLowerCase())};
 }
 async function handlePhoto(file){
   var w = document.getElementById('working');
@@ -332,7 +349,9 @@ async function handlePhoto(file){
       var Tm = await import('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js');
       var T = Tm.default || Tm;
       var r = await T.recognize(c.dataUrl, 'eng');
-      parsed = parseReceipt((r && r.data && r.data.text) || '');
+      var ocrText = (r && r.data && r.data.text) || '';
+      var isSMS = /(debit|debited|purchase|transaction|balance|withdrawal|\batm\b|visa|mastercard|\*{3,}\s*\d)/i.test(ocrText) && !/\btotal\b/i.test(ocrText);
+      parsed = isSMS ? parseSMS(ocrText) : parseReceipt(ocrText);
     }catch(e){ /* OCR failed: blank fields, photo still kept */ }
     var it = {
       id: newId(),
@@ -413,6 +432,12 @@ document.getElementById('manual').addEventListener('click', function(){
 });
 document.getElementById('snap').addEventListener('click', function(){ document.getElementById('cam').click(); });
 document.getElementById('cam').addEventListener('change', function(e){
+  var f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if(f) handlePhoto(f);
+});
+document.getElementById('galbtn').addEventListener('click', function(){ document.getElementById('galfile').click(); });
+document.getElementById('galfile').addEventListener('change', function(e){
   var f = e.target.files && e.target.files[0];
   e.target.value = '';
   if(f) handlePhoto(f);
