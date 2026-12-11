@@ -297,6 +297,23 @@ function compressPhoto(file){
     img.src = URL.createObjectURL(file);
   });
 }
+function ocrPhoto(file){
+  return new Promise(function(res, rej){
+    var img = new Image();
+    img.onload = function(){
+      var max = 2000, w = img.width, h = img.height;
+      if(Math.max(w,h) > max){ var s = max/Math.max(w,h); w = Math.round(w*s); h = Math.round(h*s); }
+      var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      var ctx = cv.getContext('2d');
+      try{ ctx.filter = 'grayscale(1) contrast(1.4)'; }catch(e){}
+      ctx.drawImage(img, 0, 0, w, h);
+      res(cv);
+      URL.revokeObjectURL(img.src);
+    };
+    img.onerror = rej;
+    img.src = URL.createObjectURL(file);
+  });
+}
 function catFromText(low){
   var RULES = [
     ['Groceries', /grocery|market|supermarket|whole foods|trader joe|aldi|costco|walmart|target|lidl|kroger|safeway|halal/],
@@ -366,8 +383,9 @@ function parseStatement(text){
   var now = new Date();
   var lines = text.split('\n').map(function(l){ return l.trim(); }).filter(Boolean);
   var rows = [], curDate = '', names = [], sawDate = false;
-  var junk = /^(pending|home|membership|offers?|account|menu|search|back|close|more|next|previous|transactions?|statement|activity|balance|due|min|payment|pay|view|all|filter|sort|edit|done|cancel|save)$/i;
-  var junkish = /unlock|premium|cash back|everyday|blue cash|card ending|\.\.\.\s*\d{3,}|member since|statement period|download|^•/i;
+  var junk = /^(pending|home|membership|offers?|account|menu|search|back|close|more|next|previous|transactions?|statement|activity|balance|due|min|payment|pay|view|all|filter|sort|edit|done|cancel|save)[^a-z]{0,4}$/i;
+  var junkish = /unlock|premium|cash back|everyday|blue cash|card ending|member since|statement period|download/i;
+  var AMT = '(\\d{1,3}(?:,\\d{3})*\\.\\d{2})';
   function dateHdr(l){
     var m = l.match(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:[,\s]+(\d{4}))?$/i);
     if(!m) return null;
@@ -377,9 +395,30 @@ function parseStatement(text){
     return yr+'-'+String(mo+1).padStart(2,'0')+'-'+String(parseInt(m[2],10)).padStart(2,'0');
   }
   function cleanName(s){
-    s = s.replace(/[|>*\[\]{}=_~`"\u2019]/g,' ').replace(/\s+/g,' ').trim();
-    return s.replace(/[^A-Za-z0-9 '&.\-#@]/g,'').trim().slice(0,60);
+    s = s.replace(/pending\s*$/i,'');
+    s = s.replace(/[^A-Za-z0-9 '&.\-#@]/g,' ').replace(/\s+/g,' ').trim();
+    var toks = s.split(' ');
+    function goodLead(t){ return t.length >= 3 || /^[A-Z0-9&]{2}$/.test(t) || /^[A-Z]$/.test(t); }
+    while(toks.length > 1 && !goodLead(toks[0])) toks.shift();
+    var hasCaps = toks.some(function(t){ return /^[A-Z0-9&.\'\-#@]{3,}$/.test(t); });
+    while(toks.length > 1 && /[a-z]/.test(toks[toks.length-1]) && hasCaps) toks.pop();
+    while(toks.length > 1 && toks[toks.length-1].length <= 1 && !/^[A-Z0-9]$/.test(toks[toks.length-1])) toks.pop();
+    return toks.join(' ').slice(0,60);
   }
+  function isNameLine(l){
+    if(junk.test(l) || junkish.test(l)) return false;
+    if(dateHdr(l)) return false;
+    var c = cleanName(l);
+    return /[a-zA-Z]{3,}/.test(c) && !/\$/.test(l) && !(new RegExp(AMT)).test(l);
+  }
+  function addRow(name, v){
+    name = cleanName(name);
+    if(v === 0 || Math.abs(v) >= 10000 || !/[a-zA-Z]{3,}/.test(name)) return;
+    var dup = rows.some(function(r){ return r.note === name && Math.abs(r.amount - v) < 0.001; });
+    if(!dup) rows.push({note: name, amount: Math.round(v*100)/100, date: curDate || todayKey(), cat: catFromText(name.toLowerCase())});
+  }
+  var amtOnlyRe = new RegExp('^(-|\\u2212)?\\s*\\$\\s*' + AMT + '\\s*[^0-9]{0,4}$');
+  var amtTailRe = new RegExp('^(.*?)\\s*(-|\\u2212)?\\s*\\$\\s*' + AMT + '\\s*[^0-9]{0,4}$');
   for(var i=0;i<lines.length;i++){
     var l = lines[i];
     var dh = dateHdr(l);
@@ -387,30 +426,36 @@ function parseStatement(text){
     if(/^today$/i.test(l)){ curDate = todayKey(); sawDate = true; names = []; continue; }
     if(/^yesterday$/i.test(l)){ var yd = new Date(); yd.setDate(yd.getDate()-1);
       curDate = yd.getFullYear()+'-'+String(yd.getMonth()+1).padStart(2,'0')+'-'+String(yd.getDate()).padStart(2,'0'); sawDate = true; names = []; continue; }
-    if(junk.test(l) || junkish.test(l)) { continue; }
-    var neg = false;
-    var amOnly = l.match(/^(-|\u2212)?\s*\$\s*(\d{1,3}(?:,\d{3})*\.\d{2})\s*$/);
-    var amBoth = amOnly ? null : l.match(/^(.*?)\s*(-|\u2212)?\s*\$\s*(\d{1,3}(?:,\d{3})*\.\d{2})\s*$/);
-    if(amOnly || amBoth){
-      var pre = amBoth ? amBoth[1] : '';
-      var amt = amOnly ? amOnly[2] : amBoth[3];
-      neg = amOnly ? !!amOnly[1] : !!amBoth[2];
-      var name = cleanName(pre || '');
-      if(!/[a-zA-Z]{3,}/.test(name)){
-        var cand = names.slice(-2).join(' ');
-        name = cleanName(cand);
+    if(junk.test(l) || junkish.test(l)){ continue; }
+    var amOnly = l.match(amtOnlyRe);
+    var amBoth = amOnly ? null : l.match(amtTailRe);
+    if(amOnly){
+      var v1 = parseFloat(amOnly[2].replace(/,/g,''));
+      if(amOnly[1]) v1 = -v1;
+      var name = '', consume = 0;
+      for(var j=i+1;j<lines.length && j<=i+3;j++){
+        if(dateHdr(lines[j])) break;
+        if(junk.test(lines[j]) || junkish.test(lines[j])) break;
+        if(lines[j].match(amtOnlyRe) || lines[j].match(amtTailRe)) break;
+        if(isNameLine(lines[j])){ name = lines[j]; consume = j-i; break; }
       }
+      if(!name && names.length) name = names.slice(-2).join(' ');
+      if(/refund|credit|reversal|return/i.test(name) && v1 > 0) v1 = -v1;
+      if(name) addRow(name, v1);
       names = [];
-      var v = parseFloat(amt.replace(/,/g,''));
-      if(/refund|credit|reversal|return/i.test(name)) neg = true;
-      if(neg) v = -v;
-      if(v !== 0 && Math.abs(v) < 10000 && /[a-zA-Z]{3,}/.test(name)){
-        var dup = rows.some(function(r){ return r.note === name && Math.abs(r.amount - v) < 0.001; });
-        if(!dup) rows.push({note: name, amount: Math.round(v*100)/100, date: curDate || todayKey(), cat: catFromText(name.toLowerCase())});
-      }
+      i += consume;
       continue;
     }
-    if(/[a-zA-Z]{3,}/.test(l) && !/\d{3,}/.test(l)) names.push(l);
+    if(amBoth){
+      var v2 = parseFloat(amBoth[3].replace(/,/g,''));
+      if(amBoth[2]) v2 = -v2;
+      var nm = amBoth[1];
+      if(/refund|credit|reversal|return/i.test(nm) && v2 > 0) v2 = -v2;
+      addRow(nm, v2);
+      names = [];
+      continue;
+    }
+    if(isNameLine(l)) names.push(l);
     if(names.length > 3) names = names.slice(-3);
   }
   if(rows.length >= 2 && (sawDate || /pending/i.test(text) || rows.length >= 4)) return rows;
@@ -427,8 +472,18 @@ async function handlePhoto(file){
       w.textContent = 'Reading the receipt… (first time downloads the reader)';
       var Tm = await import('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js');
       var T = Tm.default || Tm;
-      var r = await T.recognize(c.dataUrl, 'eng');
-      var ocrText = (r && r.data && r.data.text) || '';
+      var ocrImg = await ocrPhoto(file);
+      var ocrText = '';
+      try{
+        var worker = await T.createWorker('eng');
+        if(worker.setParameters) await worker.setParameters({tessedit_pageseg_mode: '6'});
+        var rr = await worker.recognize(ocrImg);
+        await worker.terminate();
+        ocrText = (rr && rr.data && rr.data.text) || '';
+      }catch(e1){
+        var r = await T.recognize(ocrImg, 'eng');
+        ocrText = (r && r.data && r.data.text) || '';
+      }
       var stmtRows = parseStatement(ocrText);
       if(stmtRows.length >= 2){
         w.style.display = 'none';
