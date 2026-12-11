@@ -361,8 +361,15 @@ function parseReceipt(text){
   for(i=0;i<Math.min(lines.length,5);i++){
     if(/[a-zA-Z]{3,}/.test(lines[i]) && !/receipt|invoice|order|tel|phone|www\.|http/i.test(lines[i])){ name = lines[i]; break; }
   }
-  var trailingMinus = (text.match(/\d{1,4}[.,]\d{2}\s*(-|\u2212)/g) || []).length;
-  var refund = totalNeg || trailingMinus >= 2 || (/refund|returned?|reversal|credit/i.test(text) && !/no refunds?|all sales final|refund policy/i.test(text));
+  var allNums = text.match(/\d{1,4}[.,]\d{2}(?!\d)/g) || [];
+  var negNums = text.match(/\d{1,4}[.,]\d{2}\s*(-|\u2212)/g) || [];
+  if(negNums.length >= 2 && negNums.length * 2 >= allNums.length){
+    var mx = 0;
+    negNums.forEach(function(a){ var nv = parseFloat(a.replace(',','.')); if(nv > mx) mx = nv; });
+    if(mx > amount) amount = mx;
+    totalNeg = true;
+  }
+  var refund = totalNeg || (/refund|returned?|reversal|credit/i.test(text) && !/no refunds?|all sales final|refund policy/i.test(text));
   if(refund && amount > 0) amount = -amount;
   return {amount: amount, date: dateFromText(text), name: name.slice(0,60), cat: catFromText(text.toLowerCase())};
 }
