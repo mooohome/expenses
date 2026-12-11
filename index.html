@@ -345,6 +345,7 @@ function dateFromText(text){
   return '';
 }
 function parseReceipt(text){
+  text = text.replace(/(\d)[.,]\s+(\d{2})(?!\d)/g, '$1.$2').replace(/(\d)\s+(\d{2})(?=\s*[-\u2212])/g, '$1.$2').replace(/(\d)\s+(\d{2})\s*$/gm, '$1.$2');
   var lines = text.split('\n').map(function(l){ return l.trim(); }).filter(Boolean);
   var amount = 0, i, m;
   var totalRe = /(total|amount due|balance due|grand total|sale)[^\d]*(\d{1,4}[.,]\d{2})\s*(-|\u2212)?/i;
